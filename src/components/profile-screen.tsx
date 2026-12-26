@@ -1,4 +1,7 @@
+import { useTerminalDimensions } from "@opentui/react";
 import { theme } from "../theme";
+import { fit, oneParagraph, wrappedRows, type Section } from "../lib/fit";
+import { itemRows, Sections } from "./sections";
 import { getAggregateStats, getPersonalBests, getWpmTrend, getPerKeyAccuracy } from "../lib/db";
 import type { KeyAccuracy } from "../types";
 
@@ -7,7 +10,10 @@ interface ProfileScreenProps {
   punctuationFilter?: boolean;
 }
 
-export function ProfileScreen({ narrative, punctuationFilter }: ProfileScreenProps) {
+const NO_SESSIONS = "No sessions yet. Complete a round to see your stats.";
+
+export function ProfileScreen({ narrative: insight, punctuationFilter }: ProfileScreenProps) {
+  const narrative = insight && oneParagraph(insight);
   const stats = getAggregateStats(punctuationFilter);
   const bests = getPersonalBests(punctuationFilter);
   const wpmTrend = getWpmTrend(30, punctuationFilter);
@@ -23,6 +29,56 @@ export function ProfileScreen({ narrative, punctuationFilter }: ProfileScreenPro
     : punctuationFilter
       ? "punctuation only"
       : "no punctuation";
+
+  const { width, height } = useTerminalDimensions();
+  const room = height - 1; // the status bar
+  const showExtras = punctuationFilter !== false;
+  const gridRows = (cols: number) =>
+    Math.ceil(26 / cols) + (showExtras && EXTRA_KEYS.some((ek) => keyAccuracies.some((ka) => ka.key === ek.key)) ? 1 : 0);
+  const fullRows =
+    5 + (wpmTrend.length > 0 ? 3 : 0) + (keyAccuracies.length > 0 ? 2 + gridRows(9) : 0) +
+    (narrative ? 4 + wrappedRows(narrative, width - 4) : 0) + (stats.totalSessions === 0 ? 2 : 0);
+
+  // The full version needs the width of its key grid, 9 keys of 8 columns.
+  if (fullRows > room || width < 76) {
+    const textWidth = Math.min(width - 4, 140);
+    const cols = Math.max(1, Math.min(13, Math.floor((width - 2) / 8))); // "a 100%  "
+    const paragraph = (text: string, color: string, drop: number): Section => ({
+      rows: wrappedRows(text, textWidth), drop, node: <box style={{ width: textWidth }}><text fg={color}>{text}</text></box>,
+    });
+    const sections: Section[] = [
+      {
+        rows: 1, drop: 0, node: (
+          <text>
+            <span fg={theme.fg}>Your Typing DNA</span>
+            <span fg={theme.fgFaint}>{"   "}{filterLabel} [f]</span>
+          </text>
+        ),
+      },
+      itemRows([
+        [`${stats.avgWpm}`, " wpm", theme.green],
+        [`${stats.avgAccuracy}%`, " accuracy", theme.cyan],
+        [`${bests.bestWpm}`, " best wpm", theme.yellow],
+        [`${bests.bestAccuracy}%`, " best acc", theme.yellow],
+        [`${stats.totalSessions}`, " sessions", theme.fg],
+        [timeStr, "", theme.fg],
+      ], 3, textWidth, 0),
+    ];
+    if (wpmTrend.length > 0) {
+      sections.push({ rows: 1, drop: 3, node: (
+        <text>
+          <span fg={theme.green}>{sparkline(wpmTrend)}</span>
+          <span fg={theme.fgFaint}> {wpmTrend[wpmTrend.length - 1]} wpm</span>
+        </text>
+      ) });
+    }
+    if (keyAccuracies.length > 0) {
+      sections.push({ rows: gridRows(cols), drop: 2, node: <KeyGrid keyAccuracies={keyAccuracies} showExtras={showExtras} cols={cols} /> });
+    }
+    if (narrative) sections.push(paragraph(narrative, theme.blue, 1));
+    if (stats.totalSessions === 0) sections.push(paragraph(NO_SESSIONS, theme.fgFaint, 0));
+    return <Sections {...fit(sections, room)} />;
+  }
 
   return (
     <box style={{ flexDirection: "column", width: "100%", height: "100%", justifyContent: "center", alignItems: "center" }}>
@@ -90,7 +146,7 @@ export function ProfileScreen({ narrative, punctuationFilter }: ProfileScreenPro
         {keyAccuracies.length > 0 && (
           <box style={{ flexDirection: "column", paddingTop: 1 }}>
             <text fg={theme.fgFaint}>Per-Key Accuracy</text>
-            <KeyGrid keyAccuracies={keyAccuracies} showExtras={punctuationFilter !== false} />
+            <KeyGrid keyAccuracies={keyAccuracies} showExtras={showExtras} />
           </box>
         )}
 
@@ -108,7 +164,7 @@ export function ProfileScreen({ narrative, punctuationFilter }: ProfileScreenPro
 
         {stats.totalSessions === 0 && (
           <box style={{ paddingTop: 1 }}>
-            <text fg={theme.fgFaint}>No sessions yet. Complete a round to see your stats.</text>
+            <text fg={theme.fgFaint}>{NO_SESSIONS}</text>
           </box>
         )}
       </box>
@@ -138,10 +194,9 @@ const EXTRA_KEYS: { key: string; label: string }[] = [
   { key: "Shift", label: "Aa" },
 ];
 
-function KeyGrid({ keyAccuracies, showExtras }: { keyAccuracies: KeyAccuracy[]; showExtras: boolean }) {
+function KeyGrid({ keyAccuracies, showExtras, cols = 9 }: { keyAccuracies: KeyAccuracy[]; showExtras: boolean; cols?: number }) {
   const keyMap = new Map(keyAccuracies.map((ka) => [ka.key, ka]));
   const letters = "abcdefghijklmnopqrstuvwxyz".split("");
-  const cols = 9;
   const rows: string[][] = [];
 
   for (let i = 0; i < letters.length; i += cols) {
@@ -159,7 +214,7 @@ function KeyGrid({ keyAccuracies, showExtras }: { keyAccuracies: KeyAccuracy[]; 
             if (!ka) {
               return (
                 <span key={letter} fg={theme.fgDim}>
-                  {letter} --
+                  {letter} --{"  "}
                 </span>
               );
             }
@@ -179,7 +234,7 @@ function KeyGrid({ keyAccuracies, showExtras }: { keyAccuracies: KeyAccuracy[]; 
             if (!ka) {
               return (
                 <span key={ek.key} fg={theme.fgDim}>
-                  {ek.label.padStart(2)} --
+                  {ek.label.padStart(2)} --{"  "}
                 </span>
               );
             }
