@@ -55,6 +55,8 @@ eltyp00r --no-ai            # disable all AI features (no Claude auth required)
 eltyp00r --name elpabl0     # set your multiplayer display name
 ```
 
+When your Claude plan reaches its limit, the coaching stays quiet and Claude mode uses normal words until it resets. Max, Ultra and Team plans also include monthly API credits. To go on with those, log in to your Console organization with the [`ant` CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/authentication) (`ant auth login`) and set `S0NDER_API_FALLBACK=1`. If that organization has purchased credits or auto-reload on, it can also use those.
+
 ## Keybindings
 
 | Screen  | Key       | Action                  |

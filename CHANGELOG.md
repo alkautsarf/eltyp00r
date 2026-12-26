@@ -4,6 +4,24 @@ All notable changes to eltyp00r will be documented in this file.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.8.0] - 2026-12-26
+
+### Added
+
+- `S0NDER_API_FALLBACK=1`: while the Claude plan's limit is reached, the AI features go on with the API credits of the Console organization the `ant` CLI is logged in to, ask the interrupted question again, and return to the plan once its limit has reset. Off by default, and never used with a custom Anthropic server, an API key or another provider. The token lives only in the environment of the Claude process.
+- AI mode shows normal words, and says so, when Claude does not answer. Before, it stayed on "generating...".
+- Tests for the Claude session (`bun test`).
+
+### Changed
+
+- Built-in fallback model moved from `claude-opus-5-5` to `claude-opus-5-6`.
+
+### Fixed
+
+- An error message from Claude, such as "You've hit your weekly limit", no longer appears as coaching or as the text to type.
+- Questions asked at the same moment could be answered in one go, and each later answer then went to the wrong place. They are now asked one after the other.
+- After the Claude session ended by itself, the first question to the next one could get lost and never be answered.
+
 ## [0.7.2] - 2026-11-14
 
 ### Changed
@@ -255,6 +273,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Tab key to toggle between typing and profile screens
 - Homebrew distribution via `brew tap alkautsarf/tap`
 
+[0.8.0]: https://github.com/alkautsarf/eltyp00r/releases/tag/v0.8.0
 [0.7.2]: https://github.com/alkautsarf/eltyp00r/releases/tag/v0.7.2
 [0.7.1]: https://github.com/alkautsarf/eltyp00r/releases/tag/v0.7.1
 [0.7.0]: https://github.com/alkautsarf/eltyp00r/releases/tag/v0.7.0

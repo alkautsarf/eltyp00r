@@ -14,6 +14,7 @@ interface TypingScreenProps {
   elapsed: string;
   isActive: boolean;
   isLoading?: boolean;
+  aiUnavailable?: boolean;
   isMultiplayer?: boolean;
   playerName?: string;
   opponents?: OpponentState[];
@@ -33,6 +34,7 @@ export function TypingScreen({
   elapsed,
   isActive,
   isLoading,
+  aiUnavailable,
   isMultiplayer,
   playerName,
   opponents,
@@ -147,6 +149,9 @@ export function TypingScreen({
             lines.map((line, lineIdx) => (
               <TextLine key={lineIdx} line={line} />
             ))
+          )}
+          {gameMode === "ai" && aiUnavailable && !isLoading && (
+            <text fg={theme.fgDim}>claude is not available right now, so these are normal words</text>
           )}
         </box>
       </box>

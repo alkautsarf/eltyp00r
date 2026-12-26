@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { execSync } from "node:child_process";
 import { resolveModel } from "./model";
+import { consoleToken, fallbackAllowed } from "./fallback";
 
 const MODEL = resolveModel();
 
@@ -27,55 +28,67 @@ const claudeCodePath = IS_COMPILED ? findClaudeBinary() : undefined;
 
 const SYSTEM_BASE = `You are a typing coach inside eltyp00r, a terminal typing trainer. Be concise, encouraging, and specific. Write like a human. Never use em-dashes or en-dashes. Never use markdown formatting (no **bold**, *italic*, headers, or lists). Output plain text only. Avoid AI jargon like "delve", "leverage", "seamless", "robust", "utilize", "cutting-edge". Use simple, natural, conversational language.`;
 
-// --- Async queue for feeding messages to the persistent session ---
-
-type QueueItem = { prompt: string; resolve: (text: string) => void };
-
-class AsyncQueue<T> {
-  private items: T[] = [];
-  private waiter: ((item: T) => void) | null = null;
-
-  push(item: T) {
-    if (this.waiter) {
-      const resolve = this.waiter;
-      this.waiter = null;
-      resolve(item);
-    } else {
-      this.items.push(item);
-    }
-  }
-
-  pull(): Promise<T> {
-    if (this.items.length > 0) return Promise.resolve(this.items.shift()!);
-    return new Promise((resolve) => { this.waiter = resolve; });
-  }
-}
-
 // --- Persistent streaming session ---
 
-const messageQueue = new AsyncQueue<QueueItem>();
-const resolverQueue: ((text: string) => void)[] = [];
-let sessionAlive = false;
-let activeStream: ReturnType<typeof query> | null = null;
+interface Question { prompt: string; resolve: (text: string) => void }
 
-async function* messageGenerator(): AsyncGenerator<SDKUserMessage> {
-  while (true) {
-    const item = await messageQueue.pull();
-    resolverQueue.push(item.resolve);
+interface Session {
+  stream: ReturnType<typeof query>;
+  token: string | null; // set: it runs on the Console organization's API credits
+  over: boolean;
+  wake: (() => void) | null;
+}
+
+// One question at a time: the next one goes out after the answer to the last.
+// Sent together, Claude may answer several in one turn, with one result.
+const waiting: Question[] = [];
+let asked: Question | null = null;
+let session: Session | null = null;
+let planBackAt = 0; // when the plan's limit resets
+let renewed = false; // the token was renewed since the last good answer
+
+async function* questions(s: { over: boolean; wake: (() => void) | null }): AsyncGenerator<SDKUserMessage> {
+  while (!s.over) {
+    if (asked || waiting.length === 0) {
+      await new Promise<void>((resolve) => { s.wake = resolve; });
+      continue;
+    }
+    asked = waiting.shift()!;
     yield {
       type: "user",
-      message: { role: "user", content: item.prompt },
+      message: { role: "user", content: asked.prompt },
       parent_tool_use_id: null,
       session_id: "",
     } as SDKUserMessage;
   }
 }
 
-function startSession() {
-  sessionAlive = true;
+function answer(text: string) {
+  const question = asked;
+  asked = null;
+  question?.resolve(text);
+  session?.wake?.();
+}
 
-  activeStream = query({
-    prompt: messageGenerator(),
+// Nobody will answer these any more. An empty text never leaves the caller hanging.
+function giveUp() {
+  const all = asked ? [asked, ...waiting] : [...waiting];
+  asked = null;
+  waiting.length = 0;
+  for (const question of all) question.resolve("");
+}
+
+function end(s: Session) {
+  s.over = true;
+  s.wake?.();
+  try { s.stream.close(); } catch {}
+  if (session === s) session = null;
+}
+
+function startSession(token: string | null = null) {
+  const s = { token, over: false, wake: null } as unknown as Session;
+  s.stream = query({
+    prompt: questions(s),
     options: {
       model: MODEL,
       systemPrompt: SYSTEM_BASE,
@@ -89,36 +102,66 @@ function startSession() {
       // claude.ai connectors (~105 tools, ~64K tokens per new session). The env
       // switch, not settings.disableClaudeAiConnectors, because the compiled
       // binary runs the system `claude`, and an older CLI ignores that key.
-      env: { ...process.env, ENABLE_CLAUDEAI_MCP_SERVERS: "false" },
+      env: {
+        ...process.env,
+        ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+        ...(token ? { ANTHROPIC_AUTH_TOKEN: token } : {}),
+      },
       ...(claudeCodePath ? { pathToClaudeCodeExecutable: claudeCodePath } : {}),
     },
   });
+  session = s;
+  void listen(s);
+}
 
-  const stream = activeStream;
-
-  // Consume stream in background
-  (async () => {
-    try {
-      for await (const msg of stream as AsyncIterable<SDKMessage>) {
-        if (msg.type === "result" && resolverQueue.length > 0) {
-          const resolve = resolverQueue.shift()!;
-          if (msg.subtype === "success") {
-            resolve(((msg.result as string) || "").replace(/^\n+/, "").trim());
-          } else {
-            resolve("");
-          }
-        }
+async function listen(s: Session) {
+  let limitResetsAt = 0; // seconds; set once the plan has refused
+  let needsToken = false;
+  try {
+    for await (const msg of s.stream as AsyncIterable<SDKMessage>) {
+      if (msg.type === "rate_limit_event") {
+        const { status, resetsAt, errorCode } = msg.rate_limit_info;
+        // "credits_required" is about the model or the context size, not about a limit that resets.
+        limitResetsAt = status === "rejected" && !errorCode ? resetsAt ?? Date.now() / 1000 + 3600 : 0;
       }
-    } catch {
-      // Session died
-    } finally {
-      sessionAlive = false;
-      // Resolve any pending queries so they don't hang
-      while (resolverQueue.length > 0) {
-        resolverQueue.shift()!("");
+      if (msg.type !== "result" || !asked) continue;
+      if (msg.subtype === "success" && !msg.is_error) {
+        renewed = false;
+        answer(((msg.result as string) || "").replace(/^\n+/, "").trim());
+        continue;
       }
+      const status = "api_error_status" in msg ? msg.api_error_status : undefined;
+      if (!s.token && status === 429 && limitResetsAt && fallbackAllowed()) {
+        planBackAt = limitResetsAt * 1000;
+        needsToken = true;
+        break;
+      }
+      if (s.token && status === 401 && !renewed) { // it lives for some hours only
+        renewed = true;
+        needsToken = true;
+        break;
+      }
+      // An error can come as "success", with its message as the result: that is no coaching.
+      answer("");
     }
-  })();
+  } catch {
+    // Session died
+  }
+  if (session !== s) return; // closed on purpose
+  const token = needsToken ? await consoleToken() : null;
+  if (session !== s) return;
+  end(s);
+  if (token) {
+    if (asked) waiting.unshift(asked); // ask the same again
+    asked = null;
+    try {
+      startSession(token);
+      return;
+    } catch {
+      session = null;
+    }
+  }
+  giveUp();
 }
 
 let aiInitialized = false;
@@ -136,22 +179,22 @@ export function initAI(): boolean {
 
 async function sendQuery(prompt: string): Promise<string> {
   if (!aiInitialized) return "";
-  if (!sessionAlive) {
+  // The plan's limit has reset: back to the plan.
+  if (session?.token && !asked && waiting.length === 0 && Date.now() >= planBackAt) end(session);
+  if (!session) {
     try { startSession(); } catch { return ""; }
   }
   return new Promise<string>((resolve) => {
-    messageQueue.push({ prompt, resolve });
+    waiting.push({ prompt, resolve });
+    session?.wake?.();
   });
 }
 
 export function closeAISession() {
   aiBuffer.length = 0;
   batchFetchPromise = null;
-  if (activeStream) {
-    activeStream.close();
-    activeStream = null;
-    sessionAlive = false;
-  }
+  if (session) end(session);
+  giveUp();
 }
 
 // --- AI sentence batch buffer ---

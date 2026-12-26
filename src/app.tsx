@@ -9,10 +9,11 @@ import { StatusBar } from "./components/status-bar";
 import { useTypingSession } from "./hooks/use-typing-session";
 import { useStats } from "./hooks/use-stats";
 import { useMultiplayer } from "./hooks/use-multiplayer";
-import { saveSession, updateGoalProgress, getPersonalBests, getAggregateStats } from "./lib/db";
+import { saveSession, updateGoalProgress, getPersonalBests, getAggregateStats, getPerKeyAccuracy } from "./lib/db";
 import { updateKBFromRound, getKBContext } from "./lib/kb";
 import { getWhisper, getAllNarratives, generateAISentences, closeAISession, flushAIBuffer } from "./lib/ai";
 import { GAME_MODE_CONFIGS, MODE_HOTKEYS } from "./lib/game-modes";
+import { generateRoundText, applyPunctuation } from "./lib/words";
 
 type NarrativeCacheKey = "all" | "noPunct" | "punct";
 function filterCacheKey(filter: boolean | undefined): NarrativeCacheKey {
@@ -37,6 +38,8 @@ export function App({ aiEnabled = false, playerName = "guest", serverUrl }: { ai
   punctuationRef.current = punctuation;
   const narrativeStaleRef = useRef(true);
   const aiTextRef = useRef<string | null>(null);
+  const aiRequestRef = useRef(0);
+  const [aiUnavailable, setAiUnavailable] = useState(false);
   const [profileFilter, setProfileFilter] = useState<boolean | undefined>(undefined);
   const multiplayer = useMultiplayer({ playerName: playerName!, serverUrl });
   const multiplayerActive = gameMode === "multiplayer";
@@ -45,11 +48,18 @@ export function App({ aiEnabled = false, playerName = "guest", serverUrl }: { ai
   const preGenerateAIText = useCallback(() => {
     if (!aiEnabled) return;
     aiTextRef.current = null;
-    generateAISentences(getKBContext(), punctuationRef.current).then((text) => {
-      if (text && text.length >= 20) {
+    const request = ++aiRequestRef.current;
+    generateAISentences(getKBContext(), punctuationRef.current).catch(() => "").then((text) => {
+      if (request !== aiRequestRef.current) return;
+      const fromClaude = text.length >= 20;
+      setAiUnavailable(!fromClaude);
+      if (fromClaude) {
         aiTextRef.current = text;
+      } else {   // the next round asks Claude again
+        const words = generateRoundText(GAME_MODE_CONFIGS.ai.targetChars, getPerKeyAccuracy());
+        aiTextRef.current = punctuationRef.current ? applyPunctuation(words) : words;
       }
-    }).catch(() => {});
+    });
   }, [aiEnabled]);
 
   // Session warm-up happens via startSession() on module load in ai.ts.
@@ -383,6 +393,7 @@ export function App({ aiEnabled = false, playerName = "guest", serverUrl }: { ai
             elapsed={stats.elapsed}
             isActive={session.isActive}
             isLoading={session.isLoading}
+            aiUnavailable={aiUnavailable}
             isMultiplayer={multiplayerActive}
             playerName={playerName}
             opponents={multiplayer.opponents}

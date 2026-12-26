@@ -1,4 +1,4 @@
-const FALLBACK_MODEL = "claude-opus-5-5";
+const FALLBACK_MODEL = "claude-opus-5-6";
 
 /**
  * Resolve the Claude model to use.
